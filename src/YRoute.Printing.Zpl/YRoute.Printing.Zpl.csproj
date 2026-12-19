@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsPackable>true</IsPackable>
+    <PackageId>YRoute.Printing.Zpl</PackageId>
+    <Description>Build ZPL label commands (text, QR code, EAN-13, Code 128) and send them to Zebra or ZPL-compatible label printers such as Godex over TCP port 9100 or a Windows RAW print queue. No native dependencies.</Description>
+    <PackageTags>zpl;label;labelprinter;godex;zebra;barcode;qrcode;ean13;raw-printing</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="YRoute.Printing.Tests" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

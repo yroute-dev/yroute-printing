@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/YRoute.Printing.Ipp/YRoute.Printing.Ipp.csproj" />
+    <Project Path="src/YRoute.Printing.Zpl/YRoute.Printing.Zpl.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/YRoute.Printing.Tests/YRoute.Printing.Tests.csproj" />
+  </Folder>
+</Solution>

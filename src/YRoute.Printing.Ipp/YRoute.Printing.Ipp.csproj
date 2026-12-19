@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsPackable>true</IsPackable>
+    <PackageId>YRoute.Printing.Ipp</PackageId>
+    <Description>Send PDF and image documents to network printers over IPP/IPPS, with copies, duplex and input tray, and find IPP printers on the local network. Built on SharpIppNext.</Description>
+    <PackageTags>ipp;ipps;printing;printer;pdf;airprint;ipp-everywhere;duplex</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SharpIppNext" Version="5.0.3" />
+    <InternalsVisibleTo Include="YRoute.Printing.Tests" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>
