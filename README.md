@@ -20,7 +20,7 @@ The IPP tests run the client against SharpIppServer in-process, so they check th
 
 ## Release
 
-Push a tag `v1.2.3` (or `v1.2.3-preview.1`); the `release` workflow tests, packs with that version and pushes to nuget.org. It needs the repository secret `NUGET_API_KEY`.
+Push a tag `v1.2.3` (or `v1.2.3-preview.1`); the `release` workflow tests, packs with that version and pushes to nuget.org. It signs in through nuget.org trusted publishing (policy for `release.yml`), so no API key is stored.
 
 ## License
 

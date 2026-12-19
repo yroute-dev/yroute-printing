@@ -118,6 +118,39 @@ public class IppPrintClientTests
         Assert.Equal("192.168.7.254", hosts[^1].ToString());
     }
 
+    private static IReadOnlyList<IReadOnlyDictionary<string, string>> Txt(params (string Key, string Value)[] kv)
+        => [kv.ToDictionary(x => x.Key, x => x.Value)];
+
+    [Fact]
+    public void Announced_services_use_port_and_rp_and_prefer_plain_ipp()
+    {
+        var uris = IppPrinterDiscovery.AnnouncedUris("10.0.0.5",
+        [
+            ("Office._ipps._tcp.local.", 443, Txt(("rp", "ipp/print"))),
+            ("Office._ipp._tcp.local.", 8631, Txt(("txtvers", "1"), ("rp", "printers/office"))),
+        ]);
+        Assert.Equal(["ipp://10.0.0.5:8631/printers/office", "ipps://10.0.0.5:443/ipp/print"], uris.Select(u => u.ToString()));
+    }
+
+    [Fact]
+    public void Announced_service_without_rp_uses_default_path()
+        => Assert.Equal("ipp://10.0.0.5:631/ipp/print",
+            Assert.Single(IppPrinterDiscovery.AnnouncedUris("10.0.0.5", [("X._ipp._tcp.local.", 631, [])])).ToString());
+
+    [Fact]
+    public void IPv4_is_preferred()
+        => Assert.Equal("10.0.0.5", IppPrinterDiscovery.PreferIPv4(["fe80::1", "10.0.0.5"]));
+
+    [Fact]
+    public void Merge_lists_a_host_once_but_keeps_its_queues()
+    {
+        static IppPrinterInfo P(string uri) => new() { Uri = new Uri(uri), Host = new Uri(uri).Host };
+        var merged = IppPrinterDiscovery.MergeByHost(
+            [P("ipp://10.0.0.5:631/printers/a"), P("ipp://10.0.0.5:631/printers/b")],
+            [P("ipp://10.0.0.5:631/ipp/print"), P("ipp://10.0.0.6:631/ipp/print")]);
+        Assert.Equal(["/printers/a", "/printers/b", "/ipp/print"], merged.Select(p => p.Uri.AbsolutePath));
+    }
+
     [Fact]
     public async Task Probe_of_closed_port_returns_null_quickly()
     {

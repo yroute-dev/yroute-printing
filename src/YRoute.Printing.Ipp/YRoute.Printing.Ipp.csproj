@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="SharpIppNext" Version="5.0.3" />
+    <PackageReference Include="Zeroconf" Version="3.7.16" />
     <InternalsVisibleTo Include="YRoute.Printing.Tests" />
     <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>

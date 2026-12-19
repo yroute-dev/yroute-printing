@@ -53,11 +53,15 @@ IppPrinterInfo info = await ipp.GetPrinterInfoAsync(printer);
 
 ```csharp
 var discovery = new IppPrinterDiscovery(ipp);
-IReadOnlyList<IppPrinterInfo> printers = await discovery.ScanAsync();   // local IPv4 subnets, port 631
+IReadOnlyList<IppPrinterInfo> printers = await discovery.FindAsync();   // mDNS and subnet scan together
 IppPrinterInfo? one = await discovery.ProbeAsync("192.168.1.20");     // a single host
 ```
 
-The scan probes every host of the local subnets (networks larger than /22 are cut to the own /24) and needs no multicast, so it also works where mDNS/Bonjour is blocked. mDNS discovery is not included yet.
+- `BrowseAsync` uses mDNS/Bonjour. It takes about 7 seconds, is independent of the subnet size, and uses the port and path the printer announces.
+- `ScanAsync` probes every host of the local IPv4 subnets on port 631, so it also works where multicast is blocked. Networks larger than /22 are cut to the own /24; set `IppDiscoveryOptions.Networks` to scan other ranges.
+- `FindAsync` runs both and lists each printer once.
+
+On iOS add `NSLocalNetworkUsageDescription` and `NSBonjourServices` (`_ipp._tcp`, `_ipps._tcp`) to Info.plist; on Android mDNS needs the `CHANGE_WIFI_MULTICAST_STATE` permission and a held `MulticastLock`.
 
 ## IPPS and certificates
 

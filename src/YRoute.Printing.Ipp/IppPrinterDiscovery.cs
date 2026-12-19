@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using Zeroconf;
 
 namespace YRoute.Printing.Ipp;
 
@@ -12,6 +13,9 @@ public sealed class IppDiscoveryOptions
 
     /// <summary>How long to wait for the IPP answer once the port is open. Default 5 seconds.</summary>
     public TimeSpan ProbeTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long to collect mDNS answers per service type in <see cref="IppPrinterDiscovery.BrowseAsync"/>. Default 3 seconds, so a search takes about 7 seconds with IPPS and half that without.</summary>
+    public TimeSpan BrowseTime { get; set; } = TimeSpan.FromSeconds(3);
 
     /// <summary>Hosts probed at the same time during a subnet scan. Default 64.</summary>
     public int MaxConcurrency { get; set; } = 64;
@@ -28,10 +32,11 @@ public sealed class IppDiscoveryOptions
 }
 
 /// <summary>
-/// Finds IPP printers by probing hosts on port 631 with Get-Printer-Attributes.
+/// Finds IPP printers.
 /// <para/>
-/// This works on every platform and needs no multicast, so it also finds printers in networks
-/// where mDNS/Bonjour is filtered. It only sees the local IPv4 subnets.
+/// <see cref="BrowseAsync"/> asks the network with mDNS/Bonjour and is independent of the
+/// subnet size. <see cref="ScanAsync"/> probes every address on port 631: needs no multicast, but
+/// covers only small subnets. <see cref="FindAsync"/> runs both and merges the results.
 /// </summary>
 public sealed class IppPrinterDiscovery
 {
@@ -61,19 +66,58 @@ public sealed class IppPrinterDiscovery
         {
             foreach (var path in Paths)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var uri = IppUri.Create(host, port, path, secure);
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(_options.ProbeTimeout);
-                try
-                {
-                    return await _client.GetPrinterInfoAsync(uri, timeout.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { /* timeout: next candidate */ }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or IppPrintException or InvalidOperationException) { /* next candidate */ }
+                if (await TryGetInfoAsync(IppUri.Create(host, port, path, secure), cancellationToken).ConfigureAwait(false) is { } info)
+                    return info;
             }
         }
         return null;
+    }
+
+    /// <summary>Runs <see cref="BrowseAsync"/> and <see cref="ScanAsync"/> together; each printer is listed once.</summary>
+    public async Task<IReadOnlyList<IppPrinterInfo>> FindAsync(CancellationToken cancellationToken = default)
+    {
+        var browse = BrowseAsync(cancellationToken);
+        var scan = ScanAsync(cancellationToken);
+        await Task.WhenAll(browse, scan).ConfigureAwait(false);
+        return MergeByHost(await browse.ConfigureAwait(false), await scan.ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Finds printers that announce themselves with mDNS/Bonjour (<c>_ipp._tcp</c>, <c>_ipps._tcp</c>),
+    /// using the port and path they announce. Returns only printers that also answer IPP.
+    /// On iOS and Android the app needs the platform's local network / multicast permission.
+    /// </summary>
+    public async Task<IReadOnlyList<IppPrinterInfo>> BrowseAsync(CancellationToken cancellationToken = default)
+    {
+        // One query per service type: asking for both at once makes Zeroconf 3.7 lose answers.
+        string[] protocols = _options.TryIpps ? [IppService, IppsService] : [IppService];
+        var answers = await Task.WhenAll(protocols.Select(p =>
+            ZeroconfResolver.ResolveAsync(p, _options.BrowseTime, cancellationToken: cancellationToken))).ConfigureAwait(false);
+
+        var hosts = answers.SelectMany(a => a)
+            .Select(h => (Address: PreferIPv4(h.IPAddresses), Services: h.Services.Values))
+            .Where(h => h.Address is not null)
+            .GroupBy(h => h.Address!, h => h.Services);
+
+        var found = await Task.WhenAll(hosts.Select(async host =>
+        {
+            var printers = new List<IppPrinterInfo>();
+            var uris = AnnouncedUris(host.Key, host.SelectMany(s => s).Select(s => (s.Name, s.Port, s.Properties)));
+            // IPPS usually repeats the queues already reachable over plain IPP.
+            foreach (var group in uris.GroupBy(u => u.Scheme))
+            {
+                foreach (var uri in group)
+                    if (await TryGetInfoAsync(uri, cancellationToken).ConfigureAwait(false) is { } info)
+                        printers.Add(info);
+                if (printers.Count > 0)
+                    return printers;
+            }
+            // Some printers announce a path they do not serve: try the usual ones.
+            if (await ProbeAsync(host.Key, uris.Count > 0 ? uris[0].Port : IppUri.DefaultPort, cancellationToken).ConfigureAwait(false) is { } probed)
+                printers.Add(probed);
+            return printers;
+        })).ConfigureAwait(false);
+        return Merge(found.SelectMany(p => p));
     }
 
     /// <summary>
@@ -104,6 +148,53 @@ public sealed class IppPrinterDiscovery
 
         return found.OrderBy(p => p.Host, StringComparer.Ordinal).ToList();
     }
+
+    private const string IppService = "_ipp._tcp.local.";
+    private const string IppsService = "_ipps._tcp.local.";
+
+    private async Task<IppPrinterInfo?> TryGetInfoAsync(Uri uri, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_options.ProbeTimeout);
+        try
+        {
+            return await _client.GetPrinterInfoAsync(uri, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return null; }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or IppPrintException or InvalidOperationException) { return null; }
+    }
+
+    /// <summary>URIs from announced services, plain IPP first. The path is the TXT key <c>rp</c>.</summary>
+    internal static IReadOnlyList<Uri> AnnouncedUris(string address, IEnumerable<(string Name, int Port, IReadOnlyList<IReadOnlyDictionary<string, string>> Txt)> services)
+        => services
+            .Select(s =>
+            {
+                var rp = s.Txt.SelectMany(t => t).FirstOrDefault(kv => kv.Key.Equals("rp", StringComparison.OrdinalIgnoreCase)).Value;
+                var path = string.IsNullOrWhiteSpace(rp) ? IppUri.DefaultPath : "/" + rp.Trim().TrimStart('/');
+                return (Secure: s.Name.Contains("_ipps.", StringComparison.OrdinalIgnoreCase), s.Port, Path: path);
+            })
+            .OrderBy(s => s.Secure)
+            .Select(s => IppUri.Create(address, s.Port, s.Path, s.Secure))
+            .Distinct()
+            .ToList();
+
+    internal static string? PreferIPv4(IEnumerable<string> addresses)
+    {
+        var all = addresses.ToList();
+        return all.FirstOrDefault(a => IPAddress.TryParse(a, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork) ?? all.FirstOrDefault();
+    }
+
+    /// <summary>Announced printers, plus scanned ones on hosts that announced nothing.</summary>
+    internal static IReadOnlyList<IppPrinterInfo> MergeByHost(IReadOnlyList<IppPrinterInfo> announced, IReadOnlyList<IppPrinterInfo> scanned)
+    {
+        var known = announced.Select(p => p.Host).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return Merge(announced.Concat(scanned.Where(p => !known.Contains(p.Host))));
+    }
+
+    /// <summary>One entry per URI; the first one wins. A host may serve several queues (CUPS).</summary>
+    internal static IReadOnlyList<IppPrinterInfo> Merge(IEnumerable<IppPrinterInfo> printers)
+        => printers.DistinctBy(p => p.Uri).OrderBy(p => p.Host, StringComparer.Ordinal).ToList();
 
     internal static async Task<bool> IsPortOpenAsync(string host, int port, TimeSpan timeout, CancellationToken ct)
     {
